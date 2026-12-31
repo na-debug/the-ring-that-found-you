@@ -1,0 +1,696 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#050509">
+<title>The Ring That Found You</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#050509;color:#fff}
+body{font-family:Georgia,'Times New Roman',serif;touch-action:manipulation}
+#stage,#stage canvas,#shade,#frame,#ui{position:absolute;inset:0;width:100%;height:100%}
+#stage canvas{display:block}
+#shade{pointer-events:none;background:radial-gradient(ellipse at 50% 42%,transparent 42%,rgba(0,0,0,.57) 100%)}
+#frame{pointer-events:none;z-index:2}
+#frame:before,#frame:after{content:"";position:absolute;left:0;width:100%;height:clamp(24px,6vh,70px);background:#050509}
+#frame:before{top:0}#frame:after{bottom:0}
+#ui{z-index:3;pointer-events:none;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:12vh 7vw}
+#ui button,#mute{pointer-events:auto;color:#fff;border:1px solid #e9d3ab88;background:#16131cba;font:500 14px system-ui,sans-serif;letter-spacing:.09em;border-radius:100px;padding:13px 23px;cursor:pointer;backdrop-filter:blur(12px);min-height:46px}
+button:focus-visible{outline:2px solid #ffe0a4;outline-offset:4px}
+#mute{position:absolute;z-index:5;right:max(14px,env(safe-area-inset-right));top:max(12px,env(safe-area-inset-top));padding:8px 13px;min-height:34px;font-size:11px}
+.eyebrow{font:500 10px system-ui,sans-serif;letter-spacing:.35em;text-transform:uppercase;color:#e8c995;margin-bottom:18px}
+h1,h2,p{margin:0;font-weight:400}
+h1{font-size:clamp(37px,9vw,86px);line-height:1.08;letter-spacing:-.045em;text-shadow:0 2px 30px #000}
+h2{font-size:clamp(29px,6vw,54px);line-height:1.2;text-shadow:0 2px 18px #000}
+.small{font-size:clamp(15px,3.8vw,22px);line-height:1.55;color:#eee2d4;margin:15px 0 26px;text-shadow:0 2px 12px #000}
+.center{display:flex;flex-direction:column;align-items:center;gap:10px;max-width:650px}
+.lower{position:absolute;bottom:12vh;left:6%;width:88%;display:flex;flex-direction:column;align-items:center}
+.subtitle{font-size:clamp(20px,4.6vw,38px);line-height:1.35;text-shadow:0 2px 8px #000,0 0 24px #000;color:#fff5e5}
+.hint{font:500 11px system-ui,sans-serif;letter-spacing:.16em;text-transform:uppercase;color:#f2dfbf;margin-top:15px;text-shadow:0 1px 8px #000}
+.choices{display:flex;gap:12px;flex-wrap:wrap;justify-content:center;margin-top:22px}
+.fade{animation:appear 1s ease both}
+@keyframes appear{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+#hit{position:absolute;z-index:4;display:none;touch-action:none;cursor:pointer;border:0;background:transparent;border-radius:50%;padding:0}
+#hold{position:absolute;z-index:4;display:none;touch-action:none;border:2px solid #e9d3abaa;border-radius:50%;background:#fbd89c22;box-shadow:0 0 30px #ffc77788;cursor:pointer}
+#hold:after{content:"";position:absolute;inset:5px;border-radius:50%;background:conic-gradient(#ffe0a4 var(--progress,0%),transparent 0)}
+#error{display:none;position:absolute;z-index:8;inset:0;background:#080810;padding:20%;text-align:center;align-content:center}
+@media(prefers-reduced-motion:reduce){.fade{animation:none}}
+</style>
+</head>
+<body>
+<div id="stage"></div><div id="shade"></div><div id="frame"></div>
+<div id="ui" aria-live="polite"></div>
+<button id="mute" aria-label="Mute music">♫ Sound on</button>
+<button id="hit" aria-label="Continue to the next memory"></button>
+<button id="hold" aria-label="Hold to place the ring"></button>
+<div id="error">This film needs WebGL and an internet connection to load Three.js. Please enable WebGL and reload.</div>
+<script src="https://cdn.jsdelivr.net/npm/three@0.159.0/build/three.min.js"></script>
+<script>
+(()=>{
+'use strict';
+if(!window.THREE){document.querySelector('#error').style.display='block';return}
+const T=THREE, $=s=>document.querySelector(s);
+const ui=$('#ui'),hit=$('#hit'),hold=$('#hold'),mute=$('#mute');
+let renderer;
+try{renderer=new T.WebGLRenderer({antialias:true,alpha:false,powerPreference:'high-performance'})}
+catch(e){$('#error').style.display='block';return}
+renderer.setPixelRatio(Math.min(devicePixelRatio,1.7));
+renderer.outputColorSpace=T.SRGBColorSpace;
+renderer.toneMapping=T.ACESFilmicToneMapping;
+renderer.toneMappingExposure=1.25;
+$('#stage').appendChild(renderer.domElement);
+const scene=new T.Scene(),camera=new T.PerspectiveCamera(43,1,.1,100);
+const V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z);
+const C=c=>new T.Color(c);
+let seed=1729;
+function rand(){seed=(seed*1664525+1013904223)>>>0;return seed/4294967296}
+function range(a,b){return a+(b-a)*rand()}
+const clamp=x=>Math.max(0,Math.min(1,x));
+const smooth=x=>{x=clamp(x);return x*x*(3-2*x)};
+function group(parent){const g=new T.Group();parent.add(g);return g}
+const materialCache=new Map();
+function mat(color,opts={}){
+ const key=JSON.stringify([color,opts]);
+ if(!materialCache.has(key))materialCache.set(key,new T.MeshStandardMaterial({color,...opts}));
+ return materialCache.get(key);
+}
+const geometryCache=new Map();
+function mesh(parent,geo,material,x=0,y=0,z=0){
+ if(geo.parameters){
+  const k=geo.type+':'+JSON.stringify(geo.parameters);
+  if(geometryCache.has(k)){geo.dispose();geo=geometryCache.get(k)}
+  else geometryCache.set(k,geo);
+ }
+ const m=new T.Mesh(geo,material);parent.add(m);m.position.set(x,y,z);return m;
+}
+const sphere=new T.SphereGeometry(1,16,12);
+function ball(p,m,x,y,z,a,b=a,c=a){const o=mesh(p,sphere,m,x,y,z);o.scale.set(a,b,c);return o}
+function box(p,m,x,y,z,a,b,c){return mesh(p,new T.BoxGeometry(a,b,c),m,x,y,z)}
+function rod(p,m,a,b,r1,r2=r1,n=12){
+ const A=V(...a),B=V(...b),d=B.clone().sub(A);
+ const o=mesh(p,new T.CylinderGeometry(r2,r1,d.length(),n),m);
+ o.position.copy(A).addScaledVector(d,.5);
+ o.quaternion.setFromUnitVectors(V(0,1,0),d.normalize());return o;
+}
+function glowTexture(){
+ const c=document.createElement('canvas');c.width=c.height=128;
+ const ctx=c.getContext('2d'),g=ctx.createRadialGradient(64,64,0,64,64,64);
+ g.addColorStop(0,'rgba(255,255,255,1)');g.addColorStop(.12,'rgba(255,255,255,.8)');
+ g.addColorStop(.4,'rgba(255,255,255,.18)');g.addColorStop(1,'rgba(255,255,255,0)');
+ ctx.fillStyle=g;ctx.fillRect(0,0,128,128);
+ const t=new T.CanvasTexture(c);t.colorSpace=T.SRGBColorSpace;return t;
+}
+const halo=glowTexture();
+function glow(p,color,size,x=0,y=0,z=0){
+ const o=new T.Sprite(new T.SpriteMaterial({map:halo,color,transparent:true,blending:T.AdditiveBlending,depthWrite:false}));
+ p.add(o);o.position.set(x,y,z);o.scale.set(size,size,1);return o;
+}
+const gold=mat(0xf3c77c,{metalness:.88,roughness:.22});
+const silver=mat(0xdceaff,{metalness:.9,roughness:.18});
+const jewel=mat(0xb8e6ff,{metalness:.25,roughness:.08,emissive:0x456a90,emissiveIntensity:.45,flatShading:true});
+const warm=mat(0xffc471,{emissive:0xff8b27,emissiveIntensity:2});
+const ring=group(scene);
+mesh(ring,new T.TorusGeometry(.52,.075,16,80),gold);
+mesh(ring,new T.TorusGeometry(.52,.018,8,80),silver,0,0,.066);
+const crown=group(ring);crown.position.y=.51;
+mesh(crown,new T.CylinderGeometry(.15,.10,.12,12),gold,0,.06,0);
+const gem=mesh(crown,new T.OctahedronGeometry(.23,0),jewel,0,.25,0);gem.scale.y=1.12;
+for(let i=0;i<4;i++){
+ const a=i*Math.PI/2+Math.PI/4,x=Math.cos(a)*.13,z=Math.sin(a)*.13;
+ rod(crown,gold,[x*.7,.07,z*.7],[x,.23,z],.022,.014);
+}
+const sparkle=glow(crown,0xc6e8ff,1.15,0,.28,.03);
+const point=group(scene);
+ball(point,warm,0,0,0,.055);glow(point,0xffdb91,1.2);
+const trail=group(scene),trailBits=[];
+for(let i=0;i<36;i++){
+ const b=ball(trail,warm,0,0,0,.025);
+ const h=glow(trail,0xffce8a,.3);
+ trailBits.push({b,h});
+}
+const ambient=new T.HemisphereLight(0xc6dcff,0x5b3445,1.5);scene.add(ambient);
+const key=new T.DirectionalLight(0xffe0b0,3);key.position.set(3,6,4);scene.add(key);
+const rim=new T.DirectionalLight(0x99baff,2.1);rim.position.set(-4,3,-5);scene.add(rim);
+const ringLight=new T.PointLight(0xaadfff,12,9);scene.add(ringLight);
+const world=group(scene),stars=group(scene),proposal=group(scene),hand=group(scene),celebrate=group(scene);
+function starField(){
+ const pos=[],col=[];
+ for(let i=0;i<1100;i++){
+  pos.push(range(-28,28),range(-9,23),range(-35,-8));
+  const c=C(rand()<.3?0xffd39b:0xb8d8ff);col.push(c.r,c.g,c.b);
+ }
+ const g=new T.BufferGeometry();
+ g.setAttribute('position',new T.Float32BufferAttribute(pos,3));
+ g.setAttribute('color',new T.Float32BufferAttribute(col,3));
+ stars.add(new T.Points(g,new T.PointsMaterial({size:.065,vertexColors:true,transparent:true,opacity:.85,depthWrite:false})));
+}
+starField();
+const worlds=[group(world),group(world),group(world)];
+const leaf=mat(0x244f42),leaf2=mat(0x42755b);
+function lantern(g,x,y,z){
+ rod(g,gold,[x,y+.26,z],[x,y+.65,z],.013);
+ mesh(g,new T.CylinderGeometry(.17,.2,.38,8),warm,x,y,z);
+ mesh(g,new T.CylinderGeometry(.08,.22,.10,8),gold,x,y+.23,z);
+ mesh(g,new T.CylinderGeometry(.21,.12,.08,8),gold,x,y-.22,z);
+ glow(g,0xffa54a,1.15,x,y,z);
+}
+function garden(g){
+ box(g,mat(0x17352b),0,-.14,-6,32,.25,40);
+ for(let side of [-1,1])for(let j=0;j<17;j++){
+  let x=side*range(2.1,7),z=range(-19,3),h=range(1.2,3.9);
+  rod(g,leaf,[x,0,z],[x,h,z],.07,.025);
+  for(let k=0;k<4;k++)ball(g,k%2?leaf:leaf2,x+range(-.35,.35),h-range(0,1),z+range(-.35,.35),.58,.52,.58);
+  if(j%2===0)lantern(g,x,h-.2,z);
+  for(let k=0;k<3;k++){
+   let xx=x+range(-.6,.6),zz=z+range(-.6,.6);
+   ball(g,mat(k%2?0xe39abb:0xf4c19b),xx,.15,zz,.10,.13,.10);
+  }
+ }
+ for(let z=1;z>-19;z-=1.15)box(g,mat(0x556254),0,.003,z,1.45,.03,.8);
+}
+function bridge(g){
+ const stone=mat(0x4b4765,{metalness:.25,roughness:.5});
+ box(g,stone,0,-.15,-7,4,.3,34);
+ for(let z=5;z>-23;z-=1){
+  box(g,mat(0x655975),0,.01,z,3.8,.025,.035);
+  for(let s of [-1,1]){
+   if(Math.round(z)%2===0){
+    rod(g,stone,[s*1.9,0,z],[s*1.9,1,z],.055);
+    ball(g,warm,s*1.9,1.03,z,.075);
+    glow(g,0xffd295,.5,s*1.9,1.03,z);
+   }
+   rod(g,gold,[s*1.9,1,z],[s*1.9,1,z-1],.025);
+  }
+ }
+ const moon=ball(g,mat(0xd9e9ff,{emissive:0x7898de,emissiveIntensity:1}),1,5,-18,1.2);
+ glow(g,0x829fff,5,1,5,-18);
+}
+// An online meeting on Threads. Floating conversations become a constellation.
+function threadsWorld(g){
+ const floorGlow=mat(0x1b2034,{metalness:.45,roughness:.34});
+ box(g,floorGlow,0,-.15,-6,34,.28,40);
+ const lineMat=new T.LineBasicMaterial({color:0xb6a5e8,transparent:true,opacity:.34});
+ function line(points){
+  const geo=new T.BufferGeometry().setFromPoints(points.map(p=>V(...p)));
+  g.add(new T.Line(geo,lineMat));
+ }
+ // Two trails of light meet in the middle of the digital sky.
+ for(let side of [-1,1]){
+  const pts=[];
+  for(let i=0;i<=40;i++){
+   const u=i/40;
+   pts.push([side*(3.7*(1-u)),1.1+u*.65+Math.sin(u*Math.PI)*1.1,-8+u*5]);
+  }
+  line(pts);
+  for(let i=0;i<pts.length;i+=4){
+   const [x,y,z]=pts[i];
+   ball(g,warm,x,y,z,.035);glow(g,side<0?0x96caff:0xffb7d4,.45,x,y,z);
+  }
+ }
+ // The cards are rendered from text and simple shapes, with no image assets.
+ function card(x,y,z,name,message,tint){
+  const p=group(g);p.position.set(x,y,z);
+  const edge=mat(tint,{emissive:tint,emissiveIntensity:.23});
+  box(p,edge,0,0,0,1.65,1.02,.045);
+  box(p,mat(0x252335),0,0,.03,1.61,.98,.045);
+  const c=document.createElement('canvas');c.width=512;c.height=300;
+  const ctx=c.getContext('2d');
+  ctx.fillStyle='#282538';ctx.fillRect(0,0,512,300);
+  ctx.fillStyle='#e9c59a';ctx.font='bold 34px system-ui';
+  ctx.fillText('Threads',28,52);
+  ctx.fillStyle='#fff0dc';ctx.font='bold 32px system-ui';ctx.fillText(name,28,114);
+  ctx.font='27px system-ui';ctx.fillStyle='#d3cce0';ctx.fillText(message,28,172);
+  ctx.fillStyle='#a99bbd';ctx.font='22px system-ui';ctx.fillText('♡     ↳',28,255);
+  const tex=new T.CanvasTexture(c);tex.colorSpace=T.SRGBColorSpace;
+  const face=mesh(p,new T.PlaneGeometry(1.55,.91),new T.MeshBasicMaterial({map:tex}),0,0,.057);
+  p.rotation.y=-x*.075;
+ }
+ card(-1.35,2.3,-3.4,'Naresh','A hello on Threads',0x788fc4);
+ card(1.35,2.3,-3.8,'Xuan','And so we met',0xc48aa9);
+ card(-2.8,1.2,-7.8,'Threads','A new conversation',0x8279ad);
+ card(2.9,1.1,-9,'Threads','A little connection',0x8279ad);
+ for(let z=3;z>-20;z-=1.2){
+  line([[-8,.012,z],[8,.012,z]]);
+ }
+ for(let x=-8;x<=8;x+=1.2)line([[x,.012,4],[x,.012,-20]]);
+}
+threadsWorld(worlds[0]);garden(worlds[1]);bridge(worlds[2]);
+// The stage beneath the floral arch.
+const floor=mat(0x252335,{metalness:.36,roughness:.37});
+box(proposal,floor,0,-.16,0,32,.3,38);
+const arch=group(proposal);arch.position.z=-2.5;
+const vine=mat(0x425545),rose=[mat(0xe9a7b5),mat(0xf4d2bd),mat(0xba7796)];
+function flower(p,x,y,z,r){
+ ball(p,gold,x,y,z+.03,r*.27);
+ for(let k=0;k<5;k++){
+  let a=k*Math.PI*2/5;
+  const pet=ball(p,rose[Math.floor(rand()*3)],x+Math.cos(a)*r*.55,y+Math.sin(a)*r*.55,z,r*.5,r*.5,r*.32);
+  pet.rotation.z=a;
+ }
+}
+for(let i=0;i<=64;i++){
+ let a=Math.PI*i/64,x=2.25*Math.cos(a),y=1.8+2.25*Math.sin(a);
+ ball(arch,vine,x,y,0,.19,.21,.2);
+ if(i%2===0){ball(arch,leaf2,x+range(-.2,.2),y+range(-.2,.2),-.1,.19);flower(arch,x,y,.17,range(.12,.22))}
+}
+for(let s of [-1,1]){
+ rod(arch,vine,[s*2.25,0,0],[s*2.25,1.85,0],.12);
+ for(let j=0;j<13;j++){
+  let y=j*.15;
+  ball(arch,leaf,s*2.25+range(-.15,.15),y,0,.2);
+  flower(arch,s*2.25+range(-.15,.15),y,.15,range(.1,.17));
+ }
+ glow(arch,0xffc884,2.1,s*2.25,.4,.2);
+}
+const spot=new T.SpotLight(0xffdfae,65,16,Math.PI/5,.65,1.4);
+spot.position.set(0,5,2);spot.target.position.set(0,0,0);scene.add(spot,spot.target);
+const suit=mat(0x22263b,{roughness:.78}),lapel=mat(0x353a52,{roughness:.55});
+const shirt=mat(0xe8daca),skin=mat(0xb57d62),hair=mat(0x221b23),shoe=mat(0x201c25,{roughness:.3});
+const man=group(proposal),body=group(man);
+// Body origin is the pelvis. All limbs are posed from joint positions.
+ball(body,suit,0,.04,0,.24,.18,.16);
+const torso=mesh(body,new T.CylinderGeometry(.34,.22,.56,12),suit,0,.36,0);
+torso.scale.z=.57;
+ball(body,suit,0,.56,0,.32,.14,.17);
+const bib=mesh(body,new T.ConeGeometry(.15,.35,3),shirt,0,.43,.163);
+bib.rotation.z=Math.PI;bib.scale.z=.18;
+for(let s of [-1,1]){
+ const l=box(body,lapel,s*.13,.46,.16,.07,.29,.035);
+ l.rotation.z=s*.4;
+}
+ball(body,gold,0,.5,.19,.035);
+rod(body,skin,[0,.59,0],[0,.73,0],.09);
+const head=group(body);head.position.y=.88;
+ball(head,skin,0,0,.015,.155,.205,.15);
+ball(head,skin,0,-.04,.145,.047,.065,.055);
+ball(head,hair,0,.105,-.025,.165,.135,.16);
+ball(head,hair,0,.02,-.11,.15,.15,.075);
+for(let s of [-1,1])ball(head,skin,s*.15,-.015,0,.035,.059,.037);
+const limbs=[];
+function segment(m,r1,r2){
+ return mesh(man,new T.CylinderGeometry(r2,r1,1,12),m);
+}
+for(let s of [-1,1]){
+ const leg={side:s,upper:segment(suit,.125,.095),lower:segment(suit,.095,.068),
+ knee:ball(man,suit,0,0,0,.095),foot:ball(man,shoe,0,0,0,.095,.073,.19)};
+ const arm={upper:segment(suit,.105,.078),lower:segment(suit,.078,.054),
+ elbow:ball(man,suit,0,0,0,.077),palm:ball(man,skin,0,0,0,.067,.088,.053)};
+ limbs.push({leg,arm});
+}
+function poseSeg(o,a,b){
+ const d=b.clone().sub(a);o.position.copy(a).addScaledVector(d,.5);
+ o.scale.y=d.length();o.quaternion.setFromUnitVectors(V(0,1,0),d.normalize());
+}
+const caseRoot=group(man);
+const velvet=mat(0x592238,{roughness:.88});
+box(caseRoot,velvet,0,0,0,.29,.10,.24);
+box(caseRoot,gold,0,.05,0,.275,.012,.22);
+box(caseRoot,velvet,0,.06,0,.24,.018,.18);
+const lid=group(caseRoot);lid.position.set(0,.055,-.11);
+box(lid,velvet,0,.018,.11,.29,.075,.23);
+box(lid,gold,0,-.025,.11,.25,.012,.19);
+const boxRing=ring.clone(true);caseRoot.add(boxRing);
+boxRing.position.set(0,.15,.015);boxRing.scale.setScalar(.145);
+const handMat=mat(0xb98167,{roughness:.58,emissive:0x5c2d18,emissiveIntensity:.22});
+const handRoot=group(hand);
+ball(handRoot,handMat,0,-.6,0,.48,.66,.18);
+const fingerBases=[[-.31,-.28,.02],[-.10,-.16,.02],[.12,-.19,.02],[.31,-.32,.02],[-.43,-.68,.02]];
+const fingerEnds=[[-.39,.64,.02],[-.12,.86,.02],[.15,.76,.02],[.43,.42,.02],[-.78,-.26,.04]];
+for(let i=0;i<5;i++){
+ const a=fingerBases[i],b=fingerEnds[i],r=i===4?.105:.095;
+ const mid=a.map((v,k)=>v+(b[k]-v)*.56);
+ rod(handRoot,handMat,a,mid,r,r*.91);ball(handRoot,handMat,...mid,r*.92);
+ rod(handRoot,handMat,mid,b,r*.91,r*.74);ball(handRoot,handMat,...b,r*.74);
+}
+glow(handRoot,0xffbc75,2.5,0,-.4,-.28);
+const confetti=[];
+for(let i=0;i<170;i++){
+ const o=mesh(celebrate,new T.PlaneGeometry(.055,.10),rose[i%3]);
+ confetti.push({o,x:range(-7,7),y:range(-1,9),z:range(-8,4),p:range(0,7)});
+}
+const bursts=[];
+for(let j=0;j<7;j++){
+ const g=group(celebrate);g.position.set(range(-4,4),range(2.5,6),range(-12,-4));
+ const dots=[];
+ for(let k=0;k<65;k++){
+  const u=range(-1,1),a=range(0,Math.PI*2),r=Math.sqrt(1-u*u);
+  const dir=V(r*Math.cos(a),u,r*Math.sin(a));
+  const o=ball(g,warm,0,0,0,.032);
+  dots.push({o,dir});
+ }
+ bursts.push({g,dots,offset:j*.73});
+}
+const floating=[];
+for(let i=0;i<15;i++){
+ const g=group(celebrate);
+ mesh(g,new T.CylinderGeometry(.18,.23,.4,8),warm);
+ glow(g,0xffa34e,1.1);
+ floating.push({g,x:range(-6,6),y:range(-2,6),z:range(-10,1)});
+}
+// Batch repeated static meshes to keep the scenes responsive on phones.
+function batch(root){
+ root.updateWorldMatrix(true,true);
+ const inverse=root.matrixWorld.clone().invert(), sets=new Map();
+ root.traverse(o=>{
+  if(!o.isMesh || o.isInstancedMesh || Array.isArray(o.material))return;
+  const k=o.geometry.uuid+':'+o.material.uuid;
+  if(!sets.has(k))sets.set(k,[]);
+  sets.get(k).push(o);
+ });
+ for(const list of sets.values()){
+  if(list.length<3)continue;
+  const inst=new T.InstancedMesh(list[0].geometry,list[0].material,list.length);
+  list.forEach((o,i)=>{
+   inst.setMatrixAt(i,new T.Matrix4().multiplyMatrices(inverse,o.matrixWorld));
+   o.removeFromParent();
+  });
+  root.add(inst);
+ }
+}
+worlds.forEach(batch);batch(arch);
+// The soundtrack is synthesized locally after the first gesture.
+let ac=null,master=null,delay=null,next=0,step=0,muted=false,quiet=false,timer=null;
+const chords=[
+ [48,55,59,64],[45,52,55,60],[41,48,55,57],[43,50,57,62],
+ [48,55,62,64],[45,52,59,60],[41,48,55,64],[43,50,55,59]
+];
+function hz(n){return 440*Math.pow(2,(n-69)/12)}
+function startAudio(){
+ if(!ac){
+  const AudioContextClass=window.AudioContext||window.webkitAudioContext;
+  if(!AudioContextClass)return;
+  ac=new AudioContextClass();master=ac.createGain();master.gain.value=0;
+  master.connect(ac.destination);
+  delay=ac.createDelay(1);delay.delayTime.value=.29;
+  const feedback=ac.createGain();feedback.gain.value=.29;
+  const wet=ac.createGain();wet.gain.value=.23;
+  delay.connect(feedback);feedback.connect(delay);delay.connect(wet);wet.connect(master);
+  next=ac.currentTime+.08;timer=setInterval(schedule,100);
+ }
+ if(ac.state==='suspended')ac.resume().catch(()=>{});
+ audioLevel();
+}
+function audioLevel(){
+ if(!ac)return;
+ const g=master.gain,now=ac.currentTime;
+ g.cancelScheduledValues(now);g.setTargetAtTime(muted||quiet?0:.28,now,.12);
+}
+function note(n,t,d,amp,type){
+ const osc=ac.createOscillator(),env=ac.createGain();
+ osc.type=type;osc.frequency.value=hz(n);
+ env.gain.setValueAtTime(.0001,t);
+ env.gain.exponentialRampToValueAtTime(Math.max(.0002,amp),t+.035);
+ env.gain.exponentialRampToValueAtTime(.0001,t+d);
+ osc.connect(env);env.connect(master);env.connect(delay);
+ osc.start(t);osc.stop(t+d+.02);
+ osc.onended=()=>{osc.disconnect();env.disconnect()};
+}
+function schedule(){
+ if(!ac||ac.state!=='running')return;
+ if(next<ac.currentTime)next=ac.currentTime+.05;
+ while(next<ac.currentTime+.22){
+  const bar=Math.floor(step/8)%chords.length,c=chords[bar],i=step%8;
+  if(!quiet){
+   if(i===0){note(c[0]-12,next,2,.19,'sine');
+    for(let j=1;j<4;j++)note(c[j],next+j*.025,2.3,.045,'triangle');}
+   const pattern=[1,2,3,2,1,3,2,3];
+   note(c[pattern[i]]+12,next,1.0,.065,'sine');
+   if(i===4)note(c[1],next,1.1,.07,'triangle');
+  }
+  next+=.29;step++;
+ }
+}
+mute.addEventListener('click',()=>{
+ muted=!muted;startAudio();audioLevel();
+ mute.textContent=muted?'♫ Sound off':'♫ Sound on';
+ mute.setAttribute('aria-label',muted?'Unmute music':'Mute music');
+});
+// Joint animation in the man's local coordinates.
+function pose(walk,down,stand,clock){
+ const k=down*(1-stand);
+ const hipY=1.13-.56*k;
+ const hip=V(0,hipY,0);
+ body.position.copy(hip);
+ body.rotation.x=.13*k+.025*Math.sin(clock*2)*(1-k);
+ head.rotation.x=.13*k;
+ for(let i=0;i<2;i++){
+  const s=i?1:-1,parts=limbs[i],l=parts.leg;
+  const phase=clock*3.8+i*Math.PI;
+  const stride=Math.sin(phase)*.12*walk;
+  const lift=Math.max(0,Math.cos(phase))*.065*walk;
+  const h=V(s*.125,hipY,0);
+  const ankle=V(s*.14,.085+lift, stride);
+  const knee=V(s*.14,.61+lift*.5,.10+stride*.48);
+  if(i===0){
+   ankle.lerp(V(s*.14,.085,-.52),k);
+   knee.lerp(V(s*.14,.12,.06),k);
+  }else{
+   ankle.lerp(V(s*.15,.085,.53),k);
+   knee.lerp(V(s*.15,.60,.48),k);
+  }
+  poseSeg(l.upper,h,knee);poseSeg(l.lower,knee,ankle);
+  l.knee.position.copy(knee);l.foot.position.copy(ankle);l.foot.position.z+=.075;
+  const a=parts.arm;
+  const shoulder=V(s*.29,hipY+.53,.015);
+  const elbow=V(s*.36,hipY+.20,.13+Math.sin(phase)*.09*walk);
+  const palm=V(s*.24,hipY+.13,.39);
+  if(i===1){
+   elbow.lerp(V(.36,hipY+.27,.32),k);
+   palm.lerp(V(.10,hipY+.38,.68),k);
+  }else{
+   elbow.lerp(V(-.39,hipY+.22,.12),k);
+   palm.lerp(V(-.22,hipY+.02,.38),k);
+  }
+  poseSeg(a.upper,shoulder,elbow);poseSeg(a.lower,elbow,palm);
+  a.elbow.position.copy(elbow);a.palm.position.copy(palm);
+ }
+ caseRoot.position.set(.10,hipY+.38,.68);
+ caseRoot.rotation.x=-.12;
+}
+man.add(caseRoot);
+let phase='intro',elapsed=0,total=0,last=performance.now(),uiKey='',holding=false,holdTime=0;
+let memory=0;
+const memories=[
+ ['01 / First meeting','Threads','The moment our paths crossed online.'],
+ ['02 / Favourite moment','A lantern garden','A little world, just for us.'],
+ ['03 / When I knew','A bridge of stars','Somehow, I knew it was you.']
+];
+function setUI(key,html){
+ if(uiKey===key)return;
+ uiKey=key;ui.innerHTML=html;
+ const play=$('#play');if(play)play.onclick=()=>{startAudio();go('fall')};
+ const yes1=$('#yes1'),yes2=$('#yes2');
+ if(yes1){yes1.onclick=accept;yes2.onclick=accept}
+ const replay=$('#replay');if(replay)replay.onclick=()=>{
+  memory=0;holdTime=0;quiet=false;audioLevel();go('intro');
+ };
+}
+function go(p){
+ phase=p;elapsed=0;holding=false;
+ hit.style.display='none';hold.style.display='none';
+ quiet=p==='dark';audioLevel();
+ uiKey='';
+}
+function accept(){go('hand');holdTime=0}
+function center(eyebrow,title,extra=''){
+ return '<div class="center fade"><div class="eyebrow">'+eyebrow+'</div><h1>'+title+'</h1>'+extra+'</div>';
+}
+function lower(text,hint=''){
+ return '<div class="lower fade"><div class="subtitle">'+text+'</div>'+(hint?'<div class="hint">'+hint+'</div>':'')+'</div>';
+}
+hit.onclick=()=>{
+ if(phase!=='memory'||elapsed<1)return;
+ memory++;
+ if(memory>2)go('dark');else go('memory');
+};
+function holdStart(e){
+ if(phase!=='hand'||elapsed<1)return;
+ e.preventDefault();holding=true;
+ if(e.pointerId!==undefined)hold.setPointerCapture(e.pointerId);
+}
+function holdEnd(){holding=false;if(holdTime<1)holdTime=0}
+hold.addEventListener('pointerdown',holdStart);
+hold.addEventListener('pointerup',holdEnd);
+hold.addEventListener('pointercancel',holdEnd);
+hold.addEventListener('lostpointercapture',holdEnd);
+hold.addEventListener('keydown',e=>{if((e.key===' '||e.key==='Enter')&&!e.repeat)holdStart(e)});
+hold.addEventListener('keyup',e=>{if(e.key===' '||e.key==='Enter')holdEnd()});
+function resize(){
+ const w=innerWidth,h=innerHeight;
+ renderer.setSize(w,h);camera.aspect=w/h;camera.updateProjectionMatrix();
+}
+addEventListener('resize',resize);resize();
+function screenAt(o,el,minSize,scale){
+ const p=o.getWorldPosition(V()).project(camera);
+ const x=(p.x*.5+.5)*innerWidth,y=(-p.y*.5+.5)*innerHeight;
+ const size=Math.max(minSize,Math.min(innerWidth*.65,scale));
+ el.style.left=(x-size/2)+'px';el.style.top=(y-size/2)+'px';
+ el.style.width=el.style.height=size+'px';
+}
+function cam(pos,target){
+ camera.position.copy(pos);camera.lookAt(target);camera.updateMatrixWorld();
+}
+const backgrounds={intro:0x050509,fall:0x090d21,memory:0x111624,dark:0x020204,
+ proposal:0x191424,close:0x191424,choice:0x191424,hand:0x24192a,finale:0x21182e,end:0x21182e};
+function render(dt){
+ elapsed+=dt;total+=dt;
+ scene.background=C(backgrounds[phase]);
+ scene.fog=new T.FogExp2(backgrounds[phase],phase==='memory'?.045:phase==='proposal'||phase==='close'||phase==='choice'?.025:.012);
+ stars.visible=['fall','memory','finale','end'].includes(phase);
+ world.visible=phase==='memory';
+ proposal.visible=['proposal','close','choice','finale','end'].includes(phase);
+ hand.visible=phase==='hand';
+ celebrate.visible=phase==='finale'||phase==='end';
+ ring.visible=['fall','memory','hand'].includes(phase);
+ point.visible=phase==='fall'&&elapsed<3.1;
+ trail.visible=phase==='fall'&&elapsed<3.5;
+ spot.intensity=proposal.visible?65:0;
+ ambient.intensity=phase==='dark'?0:1.5;
+ key.intensity=phase==='dark'?0:3;
+ rim.intensity=phase==='dark'?0:2.1;
+ ringLight.intensity=phase==='dark'?0:12;
+ ringLight.position.set(0,2,1);
+ hit.style.display='none';hold.style.display='none';
+ if(phase==='intro'){
+  cam(V(0,1,7),V());
+  setUI('intro',center('A proposal film','The Ring That Found You',
+   '<p class="small">A film by Naresh.<br>Starring Xuan.</p><button id="play">Tap to play</button>'));
+ }else if(phase==='fall'){
+  const t=elapsed,gemForm=smooth((t-2.05)/1.25),bandForm=smooth((t-2.85)/1.65);
+  function starPath(time){
+   const u=clamp(time/2.8),fall=u*u*(2-u);
+   return V(1.15*Math.sin(u*Math.PI*1.7)*(1-u),5.1+(2.43-5.1)*fall,-1.3*(1-u));
+  }
+  point.position.copy(starPath(t));
+  point.scale.setScalar(Math.max(.001,1-gemForm));
+  trailBits.forEach(({b,h},i)=>{
+   const age=(i+1)/36,at=t-age*.95;
+   const p=starPath(at);
+   p.x+=Math.sin(i*2.4+t*4)*age*.07;
+   p.z+=Math.cos(i*1.8)*age*.06;
+   const strength=(1-age)*clamp(at*5)*Math.max(0,1-(t-2.7)/.8);
+   b.position.copy(p);b.scale.setScalar(Math.max(.0001,.033*strength));
+   h.position.copy(p);h.scale.set(.34*strength,.34*strength,1);
+  });
+  ring.position.set(0,1.55,0);
+  ring.scale.setScalar(1.15);
+  ring.rotation.set(.10*Math.sin(t)*bandForm,.28*Math.sin(t*.8)*bandForm,.08*Math.sin(t*1.3)*bandForm);
+  crown.scale.setScalar(Math.max(.001,gemForm));
+  ring.children[0].scale.setScalar(Math.max(.001,bandForm));
+  ring.children[1].scale.setScalar(Math.max(.001,bandForm));
+  sparkle.scale.setScalar(Math.max(.001,1.15*gemForm*(.85+.15*Math.sin(t*7))));
+  cam(V(.45*Math.sin(t*.7),2.1+1.1*(1-smooth(t/3)),7-smooth(t/5)*1.1),
+      V(0,1.65+1.0*(1-smooth(t/3)),0));
+  setUI(t>4.5?'fall-caption':'fall-empty',t>4.5?lower('A light found its way to you.'): '');
+  if(t>5.6){memory=0;go('memory')}
+ }else if(phase==='memory'){
+  crown.scale.setScalar(1);
+  ring.children[0].scale.setScalar(1);ring.children[1].scale.setScalar(1);
+  sparkle.scale.set(1.15,1.15,1);
+  worlds.forEach((g,i)=>g.visible=i===memory);
+  const t=elapsed;
+  ring.position.set(.52*Math.sin(t*.85),1.75+.22*Math.sin(t*1.7),.2*Math.cos(t));
+  ring.scale.setScalar(.88);
+  ring.rotation.set(.18*Math.sin(t*1.7),.6*Math.sin(t*1.1),t*.48);
+  ringLight.position.copy(ring.position).z+=1;
+  cam(V(.65*Math.sin(t*.34),2.0+.15*Math.cos(t*.4),6.6-.35*Math.sin(t*.4)),V(0,1.65,-.5));
+  const m=memories[memory];
+  setUI('mem'+memory,lower('<span class="eyebrow" style="display:block;margin-bottom:8px">'+m[0]+'</span>'+m[1]+
+   '<div class="small" style="margin:5px 0">'+m[2]+'</div>','Tap the ring to continue'));
+  camera.updateMatrixWorld();screenAt(ring,hit,70,innerHeight*.17);hit.style.display='block';
+ }else if(phase==='dark'){
+  cam(V(0,1,6),V());setUI('dark','');
+  if(elapsed>2.8)go('proposal');
+ }else if(phase==='proposal'||phase==='close'||phase==='choice'){
+  const t=elapsed;
+  let progress=phase==='proposal'?t:20;
+  const walk=1-smooth((progress-6)/2);
+  const move=smooth(progress/8);
+  const down=smooth((progress-8)/3.2);
+  man.position.set(0,0,-2.05+2.35*move);
+  pose(walk,down,0,total);
+  lid.rotation.x=-1.95*smooth((progress-11.2)/1.3);
+  boxRing.visible=progress>11.5;
+  if(phase==='proposal'){
+   cam(V(1.1*Math.cos(t*.3),1.65+.35*Math.cos(t*.25),6.8-1.55*move),V(0,1.55-.32*down,-.5+move*.6));
+   setUI('proposal','');
+   if(t>14){go('close')}
+  }else{
+   man.updateMatrixWorld(true);
+   const target=caseRoot.localToWorld(V(0,.13,0));
+   const z=phase==='close'?smooth(t/4):1;
+   const pos=V(.25,1.55,4.5).lerp(target.clone().add(V(.20,.21,1.12)),z);
+   const look=V(0,1.1,.2).lerp(target,z);
+   cam(pos,look);
+   if(phase==='close'){
+    const lines=['Xuan, this year I want to start again.','Same you.','Same me.','Forever this time.'];
+    const index=Math.min(3,Math.floor(t/3));
+    setUI('line'+index,lower(lines[index]));
+    if(t>12)go('choice');
+   }else{
+    setUI('choice','<div class="lower fade"><div class="subtitle">Will you marry me?</div><div class="choices"><button id="yes1">Yes</button><button id="yes2">Forever yes</button></div></div>');
+   }
+  }
+ }else if(phase==='hand'){
+  const t=elapsed;
+  handRoot.position.set(0,-.02,0);handRoot.scale.setScalar(1.55);
+  handRoot.rotation.z=-.14;
+  handRoot.updateWorldMatrix(true,true);
+  const target=handRoot.localToWorld(V(-.10,.05,.13));
+  if(holding)holdTime=clamp(holdTime+dt/1.65);
+  const slide=smooth(holdTime);
+  ring.position.copy(V(0,1.8,1.3)).lerp(target,slide);
+  ring.scale.setScalar(.66*(1-slide)+.34*slide);
+  ring.rotation.set(.3+slide*1.27,0,-.14*slide);
+  cam(V(0,0,6.3),V(0,0,0));
+  setUI('hand',lower('Hold your finger here.','Hold the glowing circle'));
+  screenAt(handRoot,hold,72,innerHeight*.12);
+  // The touch target follows the ring as it slides.
+  screenAt(ring,hold,72,innerHeight*.12);
+  hold.style.display='block';hold.style.setProperty('--progress',(holdTime*100)+'%');
+  if(holdTime>=1)go('finale');
+ }else if(phase==='finale'||phase==='end'){
+  const t=phase==='finale'?elapsed:elapsed+10;
+  man.position.set(0,0,.3);
+  pose(0,1, smooth(t/3.2),total);
+  lid.rotation.x=-1.95*(1-smooth(t/3));
+  boxRing.visible=false;caseRoot.visible=t<3;
+  cam(V(1.0*Math.sin(t*.27),1.7,6.7+smooth(t/8)*.6),V(0,1.65,0));
+  for(const c of confetti){
+   c.o.position.set(c.x+Math.sin(t*1.2+c.p)*.5,((c.y-t*.55+30)%10)-1,c.z);
+   c.o.rotation.set(t*.8+c.p,t+c.p,c.p);
+  }
+  for(const b of bursts){
+   const f=((t+b.offset)%5)/5,r=smooth(f)*2;
+   b.g.visible=f<.85;
+   for(const d of b.dots)d.o.position.copy(d.dir).multiplyScalar(r);
+   b.g.scale.setScalar(1-f*.55);
+  }
+  for(const f of floating){
+   f.g.position.set(f.x+.3*Math.sin(t*.5+f.x),((f.y+t*.38+20)%10)-2,f.z);
+  }
+  if(phase==='finale'){
+   setUI('finale','');
+   if(elapsed>9)go('end');
+  }else{
+   setUI('end',center('The beginning','Xuan &amp; Naresh.',
+    '<p class="small">The beginning.</p><button id="replay">Replay film</button>'));
+  }
+ }
+ if(phase!=='finale'&&phase!=='end')caseRoot.visible=true;
+ renderer.render(scene,camera);
+}
+function frame(now){
+ const dt=Math.min(.05,Math.max(0,(now-last)/1000));last=now;
+ render(dt);requestAnimationFrame(frame);
+}
+document.addEventListener('visibilitychange',()=>{
+ last=performance.now();
+ if(ac){if(document.hidden)ac.suspend().catch(()=>{});else ac.resume().catch(()=>{})}
+});
+requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
